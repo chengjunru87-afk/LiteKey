@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Soft drop shadow beneath floating keycap (kept within 18..90 adaptive safe zone) -->
+    <path
+        android:fillColor="#290B2560"
+        android:pathData="M31,36 L77,36 A11,11 0 0,1 88,47 L88,73 A11,11 0 0,1 77,84 L31,84 A11,11 0 0,1 20,73 L20,47 A11,11 0 0,1 31,36 Z" />
+
+    <!-- Keycap 3D lower bevel ("键" tactile rim) -->
+    <path
+        android:fillColor="#C7DDFC"
+        android:pathData="M31,31 L77,31 A11,11 0 0,1 88,42 L88,69 A11,11 0 0,1 77,80 L31,80 A11,11 0 0,1 20,69 L20,42 A11,11 0 0,1 31,31 Z" />
+
+    <!-- Sculpted pure-white keycap top face -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M31,26 L77,26 A10,10 0 0,1 87,36 L87,64 A10,10 0 0,1 77,74 L31,74 A10,10 0 0,1 21,64 L21,36 A10,10 0 0,1 31,26 Z" />
+
+    <!-- Minimalist "L" + feather-light upward breeze stroke ("轻" + LiteKey) -->
+    <path
+        android:fillColor="#1E5EFF"
+        android:pathData="M37,37 C37,35.3 38.3,34 40,34 L42,34 C43.7,34 45,35.3 45,37 L45,56.5 L62,56.5 C63.7,56.5 65,57.8 65,59.5 L65,61 C65,62.7 63.7,64 62,64 L40,64 C38.3,64 37,62.7 37,61 Z" />
+
+    <!-- Weightless diagonal wing / language bridge ribbon sweeping right-upward -->
+    <path
+        android:fillColor="#0EA5E9"
+        android:pathData="M51,51 C54.5,43.5 62.5,38.5 72.5,37.5 C70.5,45.5 64.5,51.2 55.2,52.8 C53.1,53.2 50.1,52.8 51,51 Z" />
+
+    <!-- Crisp 4-point AI spark dot at upper-right of key face -->
+    <path
+        android:fillColor="#38BDF8"
+        android:pathData="M74,31 L75.3,34.2 L78.5,35.5 L75.3,36.8 L74,40 L72.7,36.8 L69.5,35.5 L72.7,34.2 Z" />
+</vector>

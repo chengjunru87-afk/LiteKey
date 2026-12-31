@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="brand_primary">#1E5EFF</color>
+    <color name="brand_primary_dark">#1545C6</color>
+    <color name="brand_surface">#F4F6FA</color>
+    <color name="kb_bg">#E8ECF2</color>
+    <color name="kb_key_bg">#FFFFFF</color>
+    <color name="kb_key_pressed">#D5E2FF</color>
+    <color name="kb_func_bg">#D4DCE8</color>
+    <color name="kb_func_pressed">#B9C6DA</color>
+    <color name="kb_text">#151A24</color>
+    <color name="kb_subtext">#6B778C</color>
+    <color name="kb_accent">#1E5EFF</color>
+    <color name="kb_accent_text">#FFFFFF</color>
+</resources>
