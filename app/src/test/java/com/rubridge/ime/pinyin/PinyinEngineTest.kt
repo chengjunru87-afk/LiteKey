@@ -118,4 +118,12 @@ class PinyinEngineTest {
         val p2 = engine.predictNext("俄罗斯")
         assertTrue("Expected 语 or 人 in $p2", p2.contains("语") || p2.contains("人"))
     }
+
+    @Test
+    fun directionalTouchBiasBoostsIntendedNeighbor() {
+        // User aimed for 'o' in "nihao" but hit left edge of 'p' (bias = -1 -> left neighbor is 'o')
+        val biases = intArrayOf(0, 0, 0, 0, -1)
+        val res = engine.query("nihap", touchBiases = biases)
+        assertEquals("你好", res.candidates.first().text)
+    }
 }

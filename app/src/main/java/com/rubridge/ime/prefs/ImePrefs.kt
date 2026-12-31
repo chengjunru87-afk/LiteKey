@@ -258,6 +258,14 @@ class ImePrefs(context: Context) {
         get() = prefs.getBoolean(KEY_OTP_AUTO_DETECT, true)
         set(value) { prefs.edit().putBoolean(KEY_OTP_AUTO_DETECT, value).apply() }
 
+    var aiPinyinAssistEnabled: Boolean
+        get() = prefs.getBoolean(KEY_AI_PINYIN_ASSIST, true)
+        set(value) { prefs.edit().putBoolean(KEY_AI_PINYIN_ASSIST, value).apply() }
+
+    var showTranslateBoxChip: Boolean
+        get() = prefs.getBoolean(KEY_SHOW_TRANSLATE_BOX_CHIP, false)
+        set(value) { prefs.edit().putBoolean(KEY_SHOW_TRANSLATE_BOX_CHIP, value).apply() }
+
     /** 0 = 紧凑, 1 = 标准, 2 = 舒适 */
     var keyboardHeightLevel: Int
         get() = prefs.getInt(KEY_HEIGHT_LEVEL, 1).coerceIn(0, 2)
@@ -341,6 +349,8 @@ class ImePrefs(context: Context) {
         private const val KEY_THEME_MODE = "theme_mode"
         private const val KEY_CLIPBOARD_HISTORY = "clipboard_history_json"
         private const val KEY_OTP_AUTO_DETECT = "otp_auto_detect"
+        private const val KEY_AI_PINYIN_ASSIST = "ai_pinyin_assist"
+        private const val KEY_SHOW_TRANSLATE_BOX_CHIP = "show_translate_box_chip"
         private const val KEY_HEIGHT_LEVEL = "height_level"
         private const val KEY_USER_FREQ = "user_word_freq"
     }

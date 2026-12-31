@@ -10,7 +10,8 @@ data class PinyinCandidate(
     val text: String,
     val consumedChars: Int,
     val score: Double = 0.0,
-    val isSentence: Boolean = false
+    val isSentence: Boolean = false,
+    val isAiGuess: Boolean = false
 )
 
 data class PinyinQueryResult(
@@ -192,7 +193,8 @@ class PinyinEngine {
         rawInput: String,
         maxCandidates: Int = 48,
         fuzzyEnabled: Boolean = true,
-        typoCorrectionEnabled: Boolean = true
+        typoCorrectionEnabled: Boolean = true,
+        touchBiases: IntArray? = null
     ): PinyinQueryResult {
         val cleaned = rawInput.lowercase().filter { it in 'a'..'z' || it == '\'' }
         if (cleaned.isEmpty()) {
@@ -270,20 +272,24 @@ class PinyinEngine {
                 }
             }
 
-            // 4b. Single-key QWERTY physical neighbor substitution (e.g. "nihap" -> "nihao", "mosikr" -> "mosike")
+            // 4b. Single-key QWERTY physical neighbor substitution (prioritizing finger-edge bias if available!)
             for (i in pureNoApos.indices) {
-                val neighbors = QWERTY_NEIGHBORS[pureNoApos[i]] ?: continue
+                val ch = pureNoApos[i]
+                val neighbors = QWERTY_NEIGHBORS[ch] ?: continue
+                val bias = if (touchBiases != null && i < touchBiases.size) touchBiases[i] else 0
+                val preferredNb = directionalNeighbor(ch, bias)
                 for (nb in neighbors) {
                     val alt = buildString(pureNoApos.length) {
                         append(pureNoApos, 0, i)
                         append(nb)
                         append(pureNoApos, i + 1, pureNoApos.length)
                     }
+                    val dirBonus = if (preferredNb != null && nb == preferredNb) 10.0 else 0.0
                     exactWordMap[alt]?.take(2)?.forEachIndexed { idx, e ->
                         addCandidate(
                             text = e.text,
                             consumed = cleaned.length,
-                            score = 190.0 + ln(e.weight.toDouble() + 1.0) * 4.4 - idx * 1.0
+                            score = 190.0 + dirBonus + ln(e.weight.toDouble() + 1.0) * 4.4 - idx * 1.0
                         )
                     }
                 }
@@ -740,6 +746,19 @@ class PinyinEngine {
     }
 
     companion object {
+        private fun directionalNeighbor(ch: Char, bias: Int): Char? {
+            if (bias == 0) return null
+            val rows = arrayOf("qwertyuiop", "asdfghjkl", "zxcvbnm")
+            for (row in rows) {
+                val idx = row.indexOf(ch)
+                if (idx >= 0) {
+                    val target = idx + bias
+                    return if (target in row.indices) row[target] else null
+                }
+            }
+            return null
+        }
+
         private val QWERTY_NEIGHBORS: Map<Char, String> = mapOf(
             'q' to "wa",
             'w' to "qeas",

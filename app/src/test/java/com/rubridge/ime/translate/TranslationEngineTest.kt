@@ -94,4 +94,21 @@ class TranslationEngineTest {
         assertTrue(prompt.contains("listener ('you' / 你) is MALE"))
         assertTrue(prompt.contains("6-case declensions"))
     }
+
+    @Test
+    fun aiPinyinAndDirectPinyinToRussianPromptsBuiltCleanly() {
+        val pyPrompt = TranslationEngine.buildPinyinCorrectionPrompt("莫斯科=Москва")
+        assertTrue(pyPrompt.contains("spaceless Chinese Pinyin"))
+        assertTrue(pyPrompt.contains("莫斯科=Москва"))
+
+        val pyRuPrompt = TranslationEngine.buildPinyinToRussianPrompt(
+            tone = TranslationTone.CASUAL,
+            personalGlossary = "导师=научный руководитель",
+            speakerGender = SpeakerGender.MALE,
+            listenerGender = ListenerGender.FEMALE
+        )
+        assertTrue(pyRuPrompt.contains("spaceless Simplified Chinese Pinyin"))
+        assertTrue(pyRuPrompt.contains("MASCULINE past-tense"))
+        assertTrue(pyRuPrompt.contains("listener ('you' / 你) is FEMALE"))
+    }
 }

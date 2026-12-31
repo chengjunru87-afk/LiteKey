@@ -81,9 +81,11 @@ class RuBridgeImeService : InputMethodService(), KeyboardListener, SymbolPanelLi
     private var currentEnterLabel: String = "换行"
     private var currentImeAction: Int = EditorInfo.IME_ACTION_NONE
 
-    // Pinyin composing, candidate grid expansion & next-word association state
+    // Pinyin composing, touch-bias tracking, AI pinyin assist, candidate grid & next-word state
     private val composingPinyin = StringBuilder()
+    private val composingBiases = ArrayList<Int>()
     private var currentCandidates: List<PinyinCandidate> = emptyList()
+    private var aiPinyinJob: Job? = null
     private var candidateGridExpanded: Boolean = false
     private var currentNextPredictions: List<String> = emptyList()
     private var lastCommittedChineseTail: String = ""
@@ -150,6 +152,7 @@ class RuBridgeImeService : InputMethodService(), KeyboardListener, SymbolPanelLi
 
     private lateinit var candidateContainer: LinearLayout
     private lateinit var pinyinStripView: TextView
+    private lateinit var btnDirectPinyinRu: TextView
     private lateinit var btnClearPinyin: TextView
     private lateinit var candidateListLayout: LinearLayout
     private lateinit var candidateScroll: HorizontalScrollView
@@ -423,6 +426,7 @@ class RuBridgeImeService : InputMethodService(), KeyboardListener, SymbolPanelLi
 
         candidateContainer.setBackgroundColor(p.candidateBg)
         pinyinStripView.setTextColor(p.accentNormal)
+        stylePill(btnDirectPinyinRu, p.accentNormal, p.accentText)
         btnClearPinyin.setTextColor(p.textSecondary)
         btnExpandCandidates.setTextColor(p.textPrimary)
         candidateGridScroll.setBackgroundColor(p.keyboardBg)
@@ -864,7 +868,13 @@ class RuBridgeImeService : InputMethodService(), KeyboardListener, SymbolPanelLi
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
             setTextColor(Color.parseColor("#1E5EFF"))
             typeface = Typeface.DEFAULT_BOLD
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.START
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
+
+        btnDirectPinyinRu = makePillButton("译俄", "#1E5EFF", "#FFFFFF").apply {
+            setOnClickListener { triggerDirectPinyinToRussian() }
         }
 
         btnClearPinyin = TextView(this).apply {
@@ -879,6 +889,7 @@ class RuBridgeImeService : InputMethodService(), KeyboardListener, SymbolPanelLi
         }
 
         topStrip.addView(pinyinStripView)
+        topStrip.addView(btnDirectPinyinRu)
         topStrip.addView(btnClearPinyin)
 
         val candRow = LinearLayout(this).apply {
@@ -996,6 +1007,7 @@ class RuBridgeImeService : InputMethodService(), KeyboardListener, SymbolPanelLi
         if (!::btnTranslateBox.isInitialized) return
         val p = currentPalette
 
+        btnTranslateBox.visibility = if (prefs.showTranslateBoxChip || translateBoxOpen) View.VISIBLE else View.GONE
         styleChipColor(
             btnTranslateBox,
             bgColor = if (translateBoxOpen) p.accentNormal else p.chipNeutralBg,
@@ -1054,9 +1066,9 @@ class RuBridgeImeService : InputMethodService(), KeyboardListener, SymbolPanelLi
 
     // ==================== KeyboardListener ====================
 
-    override fun onKeyPress(key: KeySpec) {
+    override fun onKeyPress(key: KeySpec, touchBias: Int) {
         when (key.action) {
-            KeyAction.CHAR -> handleCharInput(key.output)
+            KeyAction.CHAR -> handleCharInput(key.output, touchBias)
             KeyAction.SHIFT -> handleShiftTap()
             KeyAction.BACKSPACE -> handleBackspace()
             KeyAction.SPACE -> handleSpace()
@@ -1254,7 +1266,7 @@ class RuBridgeImeService : InputMethodService(), KeyboardListener, SymbolPanelLi
 
     // ==================== Input Handling ====================
 
-    private fun handleCharInput(text: String) {
+    private fun handleCharInput(text: String, touchBias: Int = 0) {
         if (text.isEmpty()) return
         clearNextPredictions()
 
@@ -1266,6 +1278,7 @@ class RuBridgeImeService : InputMethodService(), KeyboardListener, SymbolPanelLi
             text[0] in 'a'..'z'
         ) {
             composingPinyin.append(text[0])
+            composingBiases.add(touchBias)
             refreshPinyinCandidates()
             return
         }
@@ -1288,6 +1301,7 @@ class RuBridgeImeService : InputMethodService(), KeyboardListener, SymbolPanelLi
             // In Chinese mode, acts as syllable separator (') while composing
             if (composingPinyin.isNotEmpty() && composingPinyin.last() != '\'') {
                 composingPinyin.append('\'')
+                composingBiases.add(0)
                 refreshPinyinCandidates()
             } else {
                 emitCommittedText("'")
@@ -1309,6 +1323,9 @@ class RuBridgeImeService : InputMethodService(), KeyboardListener, SymbolPanelLi
         clearNextPredictions()
         if (composingPinyin.isNotEmpty()) {
             composingPinyin.deleteCharAt(composingPinyin.length - 1)
+            if (composingBiases.isNotEmpty()) {
+                composingBiases.removeAt(composingBiases.lastIndex)
+            }
             refreshPinyinCandidates()
             return
         }
@@ -1406,6 +1423,7 @@ class RuBridgeImeService : InputMethodService(), KeyboardListener, SymbolPanelLi
     // ==================== Pinyin Composing ====================
 
     private fun refreshPinyinCandidates() {
+        aiPinyinJob?.cancel()
         val raw = composingPinyin.toString()
         if (raw.isEmpty()) {
             currentCandidates = emptyList()
@@ -1417,11 +1435,20 @@ class RuBridgeImeService : InputMethodService(), KeyboardListener, SymbolPanelLi
             return
         }
 
+        // Build pure-letter bias array matching pureNoApos indices
+        val pureBiases = ArrayList<Int>(raw.length)
+        for (i in raw.indices) {
+            if (raw[i] != '\'') {
+                pureBiases.add(if (i < composingBiases.size) composingBiases[i] else 0)
+            }
+        }
+
         val result = pinyinEngine.query(
             rawInput = raw,
             maxCandidates = 48,
             fuzzyEnabled = prefs.fuzzyPinyinEnabled,
-            typoCorrectionEnabled = prefs.typoCorrectionEnabled
+            typoCorrectionEnabled = prefs.typoCorrectionEnabled,
+            touchBiases = pureBiases.toIntArray()
         )
         currentCandidates = result.candidates
         pinyinStripView.text = result.displayPinyin
@@ -1430,20 +1457,8 @@ class RuBridgeImeService : InputMethodService(), KeyboardListener, SymbolPanelLi
             currentInputConnection?.setComposingText(result.displayPinyin, 1)
         }
 
-        candidateListLayout.removeAllViews()
-        result.candidates.forEachIndexed { index, candidate ->
-            val chip = TextView(this).apply {
-                text = candidate.text
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, if (index == 0) 16.5f else 15.5f)
-                setTextColor(if (index == 0) currentPalette.accentNormal else currentPalette.textPrimary)
-                typeface = if (index == 0) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
-                gravity = Gravity.CENTER
-                setPadding(dp(11), dp(4), dp(11), dp(4))
-                setOnClickListener { applyCandidate(candidate) }
-            }
-            candidateListLayout.addView(chip)
-        }
-        btnExpandCandidates.visibility = if (result.candidates.size > 6) View.VISIBLE else View.GONE
+        renderCandidateStrip(currentCandidates)
+        btnExpandCandidates.visibility = if (currentCandidates.size > 6) View.VISIBLE else View.GONE
         btnExpandCandidates.text = if (candidateGridExpanded) "∧" else "∨"
         candidateScroll.scrollTo(0, 0)
         if (candidateGridExpanded) {
@@ -1451,6 +1466,181 @@ class RuBridgeImeService : InputMethodService(), KeyboardListener, SymbolPanelLi
         }
         updateCandidateBarVisibility()
         updateTranslateBoxUi()
+
+        scheduleAiPinyinAssist(raw, result.displayPinyin)
+    }
+
+    private fun renderCandidateStrip(candidates: List<PinyinCandidate>) {
+        candidateListLayout.removeAllViews()
+        candidates.forEachIndexed { index, candidate ->
+            val displayLabel = if (candidate.isAiGuess) "✨ ${candidate.text}" else candidate.text
+            val chip = TextView(this).apply {
+                text = displayLabel
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, if (index == 0) 16.5f else 15.5f)
+                setTextColor(if (index == 0 || candidate.isAiGuess) currentPalette.accentNormal else currentPalette.textPrimary)
+                typeface = if (index == 0 || candidate.isAiGuess) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
+                gravity = Gravity.CENTER
+                setPadding(dp(11), dp(4), dp(11), dp(4))
+                if (candidate.isAiGuess) {
+                    background = GradientDrawable().apply {
+                        shape = GradientDrawable.RECTANGLE
+                        cornerRadius = dp(10).toFloat()
+                        setColor(currentPalette.chipAccentSoftBg)
+                    }
+                }
+                setOnClickListener { applyCandidate(candidate) }
+            }
+            candidateListLayout.addView(chip)
+        }
+    }
+
+    private fun scheduleAiPinyinAssist(rawSnapshot: String, displayPinyin: String) {
+        if (!prefs.aiPinyinAssistEnabled) return
+        val pureLen = rawSnapshot.count { it in 'a'..'z' }
+        if (pureLen < 5) return
+        val config = prefs.getActiveApiConfig()
+        if (config.apiKey.isBlank()) return
+
+        aiPinyinJob = serviceScope.launch {
+            delay(360L)
+            if (composingPinyin.toString() != rawSnapshot) return@launch
+
+            pinyinStripView.text = "$displayPinyin  ✨"
+            val preceding = if (translateBoxOpen) {
+                boxChineseBuffer.toString().takeLast(30)
+            } else {
+                val rawBefore = currentInputConnection?.getTextBeforeCursor(60, 0)?.toString().orEmpty()
+                if (rawBefore.endsWith(displayPinyin)) {
+                    rawBefore.dropLast(displayPinyin.length).takeLast(30)
+                } else {
+                    rawBefore.takeLast(30)
+                }
+            }
+
+            try {
+                val res = translationEngine.correctPinyinToChinese(
+                    rawPinyin = rawSnapshot.replace("'", ""),
+                    precedingText = preceding,
+                    config = config,
+                    personalGlossary = prefs.personalGlossary
+                )
+                if (composingPinyin.toString() != rawSnapshot) return@launch
+
+                val aiText = res.text.trim()
+                if (aiText.isNotEmpty()) {
+                    val aiCandidate = PinyinCandidate(
+                        text = aiText,
+                        consumedChars = rawSnapshot.length,
+                        score = 999.0,
+                        isSentence = true,
+                        isAiGuess = true
+                    )
+                    val merged = ArrayList<PinyinCandidate>(currentCandidates.size + 1)
+                    merged.add(aiCandidate)
+                    currentCandidates.forEach { old ->
+                        if (old.text != aiText) merged.add(old)
+                    }
+                    currentCandidates = merged
+                    pinyinStripView.text = "$displayPinyin  ✨${if (res.fromCache) "缓存" else "${res.latencyMs}ms"}"
+                    renderCandidateStrip(currentCandidates)
+                    if (candidateGridExpanded) {
+                        renderCandidateGrid()
+                    }
+                }
+            } catch (_: Exception) {
+                if (composingPinyin.toString() == rawSnapshot) {
+                    pinyinStripView.text = displayPinyin
+                }
+            }
+        }
+    }
+
+    private fun triggerDirectPinyinToRussian() {
+        val raw = composingPinyin.toString().replace("'", "").trim()
+        if (raw.isEmpty()) return
+        aiPinyinJob?.cancel()
+
+        val displayPinyin = pinyinStripView.text?.toString().orEmpty().substringBefore("  ✨")
+
+        if (translateBoxOpen) {
+            val prefix = boxChineseBuffer.toString().trim()
+            composingPinyin.clear()
+            composingBiases.clear()
+            currentCandidates = emptyList()
+            updateCandidateBarVisibility()
+
+            boxTranslateJob?.cancel()
+            boxTranslateJob = serviceScope.launch {
+                boxTargetTextView.text = "正在将拼音直译为俄语..."
+                try {
+                    val res = translationEngine.translatePinyinDirectToRussian(
+                        rawPinyin = raw,
+                        precedingChineseSegment = prefix,
+                        tone = prefs.tone,
+                        config = prefs.getActiveApiConfig(),
+                        personalGlossary = prefs.personalGlossary,
+                        contextHistory = getActiveContextSnapshot(),
+                        speakerGender = prefs.speakerGender,
+                        listenerGender = prefs.listenerGender
+                    )
+                    boxRussianPreview = res.text
+                    boxTargetTextView.text = res.text
+                    boxTargetTextView.setTextColor(currentPalette.accentNormal)
+                    boxMetaTextView.text = "拼音直译 · ${prefs.tone.shortLabel} · ${res.latencyMs}ms"
+                } catch (e: TranslationException) {
+                    boxTargetTextView.text = e.message ?: "翻译失败"
+                    boxTargetTextView.setTextColor(Color.parseColor("#DC2626"))
+                }
+            }
+            return
+        }
+
+        val ic = currentInputConnection ?: return
+        // Remove active composing text cleanly before reading preceding segment
+        ic.setComposingText("", 1)
+        ic.finishComposingText()
+        composingPinyin.clear()
+        composingBiases.clear()
+        currentCandidates = emptyList()
+        toggleCandidateGrid(false)
+        updateCandidateBarVisibility()
+
+        val before = ic.getTextBeforeCursor(400, 0)?.toString().orEmpty()
+        val existingSegment = LanguageDetector.extractTargetSegment(before)
+
+        replaceTranslateJob?.cancel()
+        replaceTranslateJob = serviceScope.launch {
+            showStatus("正在将拼音直译为俄语（${prefs.tone.shortLabel}）...", autoHideMs = 0L)
+            try {
+                val res = translationEngine.translatePinyinDirectToRussian(
+                    rawPinyin = raw,
+                    precedingChineseSegment = existingSegment,
+                    tone = prefs.tone,
+                    config = prefs.getActiveApiConfig(),
+                    personalGlossary = prefs.personalGlossary,
+                    contextHistory = getActiveContextSnapshot(),
+                    speakerGender = prefs.speakerGender,
+                    listenerGender = prefs.listenerGender
+                )
+                val conn = currentInputConnection ?: return@launch
+                conn.beginBatchEdit()
+                if (existingSegment.isNotEmpty()) {
+                    conn.deleteSurroundingText(existingSegment.length, 0)
+                }
+                conn.commitText(res.text, 1)
+                conn.endBatchEdit()
+
+                val origForUndo = if (existingSegment.isNotEmpty()) "$existingSegment$displayPinyin" else displayPinyin
+                rememberContextTurn("me", origForUndo, res.text)
+                lastReplacedOriginal = existingSegment.ifEmpty { raw }
+                lastReplacedRussianLen = res.text.length
+                updateToolbarState()
+                val speed = if (res.fromCache) "缓存" else "${res.latencyMs}ms"
+                showStatus("拼音直译俄语已上屏 · $speed（可点「撤销」）", autoHideMs = 3500L)
+            } catch (e: TranslationException) {
+                showStatus(e.message ?: "拼音直译失败", autoHideMs = 4000L)
+            }
+        }
     }
 
     private fun toggleCandidateGrid(expand: Boolean) {
@@ -1531,10 +1721,13 @@ class RuBridgeImeService : InputMethodService(), KeyboardListener, SymbolPanelLi
         val consume = candidate.consumedChars.coerceIn(0, composingPinyin.length)
         if (consume >= composingPinyin.length) {
             composingPinyin.clear()
+            composingBiases.clear()
         } else {
             composingPinyin.delete(0, consume)
+            repeat(minOf(consume, composingBiases.size)) { composingBiases.removeAt(0) }
             while (composingPinyin.isNotEmpty() && composingPinyin[0] == '\'') {
                 composingPinyin.deleteCharAt(0)
+                if (composingBiases.isNotEmpty()) composingBiases.removeAt(0)
             }
         }
 
@@ -1616,8 +1809,10 @@ class RuBridgeImeService : InputMethodService(), KeyboardListener, SymbolPanelLi
 
     private fun commitPendingComposingRaw() {
         if (composingPinyin.isEmpty()) return
+        aiPinyinJob?.cancel()
         val raw = composingPinyin.toString().replace("'", "")
         composingPinyin.clear()
+        composingBiases.clear()
         currentCandidates = emptyList()
         if (translateBoxOpen) {
             boxChineseBuffer.append(raw)
@@ -1629,7 +1824,9 @@ class RuBridgeImeService : InputMethodService(), KeyboardListener, SymbolPanelLi
     }
 
     private fun clearComposingOnly() {
+        aiPinyinJob?.cancel()
         composingPinyin.clear()
+        composingBiases.clear()
         currentCandidates = emptyList()
         toggleCandidateGrid(false)
         currentInputConnection?.finishComposingText()
@@ -1767,7 +1964,8 @@ class RuBridgeImeService : InputMethodService(), KeyboardListener, SymbolPanelLi
 
     private fun triggerInPlaceReplace() {
         if (composingPinyin.isNotEmpty()) {
-            pickTopCandidateOrRaw()
+            triggerDirectPinyinToRussian()
+            return
         }
         if (translateBoxOpen) {
             triggerBoxTranslation(immediate = true)

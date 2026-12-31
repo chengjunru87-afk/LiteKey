@@ -125,16 +125,120 @@ class TranslationEngine {
         )
     }
 
+    suspend fun correctPinyinToChinese(
+        rawPinyin: String,
+        precedingText: String,
+        config: ApiConfig,
+        personalGlossary: String = ""
+    ): TranslationResult = withContext(Dispatchers.IO) {
+        val cleaned = rawPinyin.trim().lowercase()
+        if (cleaned.length < 3) {
+            throw TranslationException("拼音过短")
+        }
+        if (config.apiKey.isBlank()) {
+            throw TranslationException("未配置 API Key")
+        }
+
+        val ctxTail = precedingText.trim().takeLast(30)
+        val cacheKey = "AI_PY|${config.provider.id}|${config.model}|${ctxTail.hashCode()}|$cleaned"
+        val cached = synchronized(cacheLock) { cache[cacheKey] }
+        if (cached != null) {
+            return@withContext TranslationResult(cached, 0L, true, config.provider.displayName)
+        }
+
+        val systemPrompt = buildPinyinCorrectionPrompt(personalGlossary)
+        val userPayload = if (ctxTail.isNotEmpty()) {
+            "Context before cursor: $ctxTail\nSpaceless pinyin: $cleaned"
+        } else {
+            "Spaceless pinyin: $cleaned"
+        }
+
+        val startMs = System.currentTimeMillis()
+        val rawOut = if (config.baseUrl.contains(":generateContent")) {
+            callGeminiNative(config, systemPrompt, userPayload)
+        } else {
+            callOpenAiCompatible(config, systemPrompt, userPayload, maxTokens = 64, temperature = 0.1)
+        }
+        val elapsed = System.currentTimeMillis() - startMs
+        val resultText = cleanModelOutput(rawOut).replace("\n", "").trim()
+        if (resultText.isEmpty()) {
+            throw TranslationException("AI 拼音纠错返回为空")
+        }
+
+        synchronized(cacheLock) { cache[cacheKey] = resultText }
+        TranslationResult(resultText, elapsed, false, config.provider.displayName)
+    }
+
+    suspend fun translatePinyinDirectToRussian(
+        rawPinyin: String,
+        precedingChineseSegment: String,
+        tone: TranslationTone,
+        config: ApiConfig,
+        personalGlossary: String = "",
+        contextHistory: List<ContextTurn> = emptyList(),
+        speakerGender: SpeakerGender = SpeakerGender.MALE,
+        listenerGender: ListenerGender = ListenerGender.AUTO
+    ): TranslationResult = withContext(Dispatchers.IO) {
+        val cleaned = rawPinyin.trim().lowercase()
+        val prefix = precedingChineseSegment.trim()
+        if (cleaned.isEmpty() && prefix.isEmpty()) {
+            throw TranslationException("没有可翻译的内容")
+        }
+        if (config.apiKey.isBlank()) {
+            throw TranslationException("请先点击「设置」填写 API Key")
+        }
+
+        val combinedPayload = if (prefix.isNotEmpty()) "$prefix + $cleaned" else cleaned
+        val cacheKey = "PY2RU|${config.provider.id}|${config.model}|${tone.id}|${speakerGender.id}:${listenerGender.id}|${contextHistory.hashCode()}|$combinedPayload"
+        val cached = synchronized(cacheLock) { cache[cacheKey] }
+        if (cached != null) {
+            return@withContext TranslationResult(cached, 0L, true, config.provider.displayName)
+        }
+
+        val systemPrompt = buildPinyinToRussianPrompt(
+            tone = tone,
+            personalGlossary = personalGlossary,
+            contextHistory = contextHistory,
+            speakerGender = speakerGender,
+            listenerGender = listenerGender
+        )
+        val userPayload = if (prefix.isNotEmpty()) {
+            "Existing Chinese prefix: $prefix\nContinuing spaceless Chinese pinyin (may contain minor QWERTY typos): $cleaned\nTranslate the ENTIRE combined intended sentence into Russian."
+        } else {
+            "Spaceless Chinese pinyin (may contain minor QWERTY typos): $cleaned"
+        }
+
+        val startMs = System.currentTimeMillis()
+        val rawOut = if (config.baseUrl.contains(":generateContent")) {
+            callGeminiNative(config, systemPrompt, userPayload)
+        } else {
+            callOpenAiCompatible(config, systemPrompt, userPayload, maxTokens = 200, temperature = 0.2)
+        }
+        val elapsed = System.currentTimeMillis() - startMs
+        val resultText = cleanModelOutput(rawOut)
+        if (resultText.isEmpty()) {
+            throw TranslationException("模型返回为空")
+        }
+
+        synchronized(cacheLock) { cache[cacheKey] = resultText }
+        TranslationResult(resultText, elapsed, false, config.provider.displayName)
+    }
+
     private fun callOpenAiCompatible(
         config: ApiConfig,
         systemPrompt: String,
-        userText: String
+        userText: String,
+        maxTokens: Int? = null,
+        temperature: Double = 0.2
     ): String {
         val url = normalizeOpenAiUrl(config.baseUrl)
         val bodyJson = JSONObject().apply {
             put("model", config.model)
-            put("temperature", 0.2)
+            put("temperature", temperature)
             put("stream", false)
+            if (maxTokens != null) {
+                put("max_tokens", maxTokens)
+            }
             put("messages", JSONArray().apply {
                 put(JSONObject().put("role", "system").put("content", systemPrompt))
                 put(JSONObject().put("role", "user").put("content", userText))
@@ -213,6 +317,57 @@ class TranslationEngine {
 
     companion object {
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
+
+        fun buildPinyinCorrectionPrompt(personalGlossary: String = ""): String {
+            val sb = StringBuilder(
+                "You are an ultra-accurate Simplified Chinese IME decoder. " +
+                    "Convert the user's continuous spaceless Chinese Pinyin (which may contain QWERTY adjacent-key typos, letter transpositions, missing letters, or fuzzy pinyin like z/zh, c/ch, s/sh, n/l, in/ing) into the single most likely natural Simplified Chinese phrase or sentence. " +
+                    "Use the preceding context before the cursor if provided to choose the most coherent words. " +
+                    "Output ONLY the decoded Simplified Chinese text with zero explanations, zero quotes, and zero extra symbols."
+            )
+            if (personalGlossary.isNotBlank()) {
+                sb.append("\nUser glossary/names for reference:\n").append(personalGlossary.trim().take(300))
+            }
+            return sb.toString()
+        }
+
+        fun buildPinyinToRussianPrompt(
+            tone: TranslationTone,
+            personalGlossary: String = "",
+            contextHistory: List<ContextTurn> = emptyList(),
+            speakerGender: SpeakerGender = SpeakerGender.MALE,
+            listenerGender: ListenerGender = ListenerGender.AUTO
+        ): String {
+            val sb = StringBuilder(
+                "You are an expert Chinese Pinyin decoder and Chinese-to-Russian translator. " +
+                    "The user typed continuous spaceless Simplified Chinese Pinyin (possibly with QWERTY finger-slip typos, transposed letters, or fuzzy pinyin) instead of selecting Hanzi. " +
+                    "Mentally decode the intended natural Chinese sentence accurately, then translate it directly into idiomatic, natural Russian. " +
+                    "${tone.promptInstruction} " +
+                    "Ensure strict Russian grammatical accuracy (6-case declensions, gender/number/case agreement, proper verb aspect). " +
+                    "Output ONLY the final Russian translation with zero Chinese text, zero explanations, zero quotes, and zero markdown."
+            )
+            if (speakerGender.promptRule.isNotEmpty()) {
+                sb.append("\n\n").append(speakerGender.promptRule)
+            }
+            if (listenerGender.promptRule.isNotEmpty()) {
+                sb.append("\n").append(listenerGender.promptRule)
+            }
+            if (personalGlossary.isNotBlank()) {
+                sb.append("\n\nUser preferences & custom glossary:\n").append(personalGlossary.trim().take(600))
+            }
+            if (contextHistory.isNotEmpty()) {
+                sb.append("\n\nRecent conversation context (use ONLY for pronouns/gender/topic; translate ONLY the new message):\n")
+                contextHistory.takeLast(4).forEach { turn ->
+                    val roleTag = if (turn.speaker == "other_ru") "Other person" else "User"
+                    sb.append("- ").append(roleTag).append(": ")
+                        .append(turn.source.take(120))
+                        .append(" => ")
+                        .append(turn.translated.take(120))
+                        .append('\n')
+                }
+            }
+            return sb.toString()
+        }
 
         fun buildSystemPrompt(
             direction: TranslationDirection,

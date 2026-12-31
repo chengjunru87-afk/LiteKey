@@ -627,11 +627,17 @@ class SettingsActivity : AppCompatActivity() {
         }
         card.addView(heightSpinner)
 
-        card.addView(makeSwitchRow("26 键连打智能纠错（邻键误触 + 字母按反自动猜）", prefs.typoCorrectionEnabled) {
+        card.addView(makeSwitchRow("✨ AI 拼音整句纠错（无空格连打 ≥5 字母停顿自动猜词）", prefs.aiPinyinAssistEnabled) {
+            prefs.aiPinyinAssistEnabled = it
+        })
+        card.addView(makeSwitchRow("26 键连打智能纠错（邻键误触 + 落点方向 + 字母按反）", prefs.typoCorrectionEnabled) {
             prefs.typoCorrectionEnabled = it
         })
         card.addView(makeSwitchRow("中文模糊音容错（z/zh, c/ch, s/sh, n/l, in/ing）", prefs.fuzzyPinyinEnabled) {
             prefs.fuzzyPinyinEnabled = it
+        })
+        card.addView(makeSwitchRow("工具栏显示「译框」按钮（默认精简隐藏）", prefs.showTranslateBoxChip) {
+            prefs.showTranslateBoxChip = it
         })
         card.addView(makeSwitchRow("大屏 / 折叠屏展开时默认「左右分体键盘」", prefs.unfoldedSplitMode) {
             prefs.unfoldedSplitMode = it
@@ -656,7 +662,7 @@ class SettingsActivity : AppCompatActivity() {
         val card = makeCard("6. 实时试打与翻译测试区")
 
         val tip = TextView(this).apply {
-            text = "点击下方输入框体验：中文拼音 / 俄语 ЙЦУКЕН / 英文、顶部「译框」「中→俄」「剪贴」，大屏展开时还支持顶部一键切换「分体 / 一体」。"
+            text = "试试连打一串无空格带误触的拼音（如 jintinaxaiwuyoushiqubuliao）：停顿一下看首位「✨ AI 猜你想打」，或直接点候选栏右上角「译俄」跳过选字一步翻成俄语！"
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
             setTextColor(palette.textSecondary)
             setPadding(0, 0, 0, dp(8))

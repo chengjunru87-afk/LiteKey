@@ -19,7 +19,7 @@ import android.widget.TextView
 import kotlin.math.abs
 
 interface KeyboardListener {
-    fun onKeyPress(key: KeySpec)
+    fun onKeyPress(key: KeySpec, touchBias: Int = 0)
     fun onKeyLongPress(key: KeySpec)
     fun onSpaceCursorMove(deltaSteps: Int)
 }
@@ -276,7 +276,14 @@ class KeyboardView(context: Context) : LinearLayout(context) {
                     handler.removeCallbacks(longPressRunnable)
                     handler.removeCallbacks(repeatBackspaceRunnable)
                     if (!longPressTriggered && !isSwipingCursor) {
-                        listener?.onKeyPress(key)
+                        val width = v.width.coerceAtLeast(1).toFloat()
+                        val relX = (event.x / width).coerceIn(0f, 1f)
+                        val bias = when {
+                            relX < 0.28f -> -1
+                            relX > 0.72f -> 1
+                            else -> 0
+                        }
+                        listener?.onKeyPress(key, bias)
                     }
                     true
                 }
