@@ -58,7 +58,7 @@ import kotlinx.coroutines.withContext
  * RuBridge IME Service — tailored for OPPO Find N5 (folded cover screen & unfolded large screen).
  * Combines CN (offline Pinyin) / EN / RU keyboards with low-latency LLM CN->RU & RU->CN translation.
  */
-class RuBridgeImeService : InputMethodService(), KeyboardListener, SymbolPanelListener, ClipboardPanelListener {
+class RuBridgeImeService : InputMethodService(), KeyboardListener, SymbolPanelListener, ClipboardPanelListener, NumberPadListener {
 
     private lateinit var prefs: ImePrefs
     private val pinyinEngine = PinyinEngine()
@@ -90,6 +90,7 @@ class RuBridgeImeService : InputMethodService(), KeyboardListener, SymbolPanelLi
     private var currentNextPredictions: List<String> = emptyList()
     private var lastCommittedChineseTail: String = ""
     private var symbolPanelOpen: Boolean = false
+    private var numberPadOpen: Boolean = false
     private var clipboardPanelOpen: Boolean = false
 
     // Translation Box state
@@ -167,6 +168,7 @@ class RuBridgeImeService : InputMethodService(), KeyboardListener, SymbolPanelLi
     private lateinit var predictionCloseBtn: TextView
 
     private lateinit var keyboardView: KeyboardView
+    private lateinit var numberPadView: NumberPadView
     private lateinit var symbolPanelView: SymbolPanelView
     private lateinit var clipboardPanelView: ClipboardPanelView
 
@@ -282,6 +284,14 @@ class RuBridgeImeService : InputMethodService(), KeyboardListener, SymbolPanelLi
         }
         rootContainer.addView(keyboardView)
 
+        // 6b. 9-Grid Numeric Keypad (opened via 123 or automatically for number/phone fields)
+        numberPadView = NumberPadView(this).apply {
+            visibility = View.GONE
+            listener = this@RuBridgeImeService
+            hapticEnabled = prefs.hapticEnabled
+        }
+        rootContainer.addView(numberPadView)
+
         // 7. Categorized Symbol & Emoji Panel (shown when user taps 123 / long-presses 123 for Emoji)
         symbolPanelView = SymbolPanelView(this).apply {
             visibility = View.GONE
@@ -309,19 +319,23 @@ class RuBridgeImeService : InputMethodService(), KeyboardListener, SymbolPanelLi
         if (!::keyboardView.isInitialized) return
 
         keyboardView.hapticEnabled = prefs.hapticEnabled
+        numberPadView.hapticEnabled = prefs.hapticEnabled
         symbolPanelView.hapticEnabled = prefs.hapticEnabled
         clipboardPanelView.hapticEnabled = prefs.hapticEnabled
         currentPalette = ImeTheme.resolve(this, prefs.themeMode)
         clearComposingOnly()
         clearNextPredictions()
         closeSymbolPanel()
+        closeNumberPad()
         closeClipboardPanel()
         lastReplacedOriginal = null
         lastReplacedRussianLen = 0
         currentPage = KeyboardPage.LETTERS
 
         val inputType = info?.inputType ?: 0
+        val inputClass = inputType and InputType.TYPE_MASK_CLASS
         val variation = inputType and InputType.TYPE_MASK_VARIATION
+        val isNumericField = inputClass == InputType.TYPE_CLASS_NUMBER || inputClass == InputType.TYPE_CLASS_PHONE
         isPasswordField = variation == InputType.TYPE_TEXT_VARIATION_PASSWORD ||
             variation == InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD ||
             variation == InputType.TYPE_TEXT_VARIATION_WEB_PASSWORD ||
@@ -348,6 +362,9 @@ class RuBridgeImeService : InputMethodService(), KeyboardListener, SymbolPanelLi
         applyThemeToChrome()
         updateToolbarState()
         renderKeyboard()
+        if (isNumericField && !translateBoxOpen) {
+            openNumberPad()
+        }
         checkClipboardForRussianPeek()
         refreshOtpBanner()
         scanRecentSmsForOtp()
@@ -371,6 +388,9 @@ class RuBridgeImeService : InputMethodService(), KeyboardListener, SymbolPanelLi
             renderKeyboard()
             if (symbolPanelOpen) {
                 symbolPanelView.configure(isWideScreen(), theme = currentPalette)
+            }
+            if (numberPadOpen) {
+                renderNumberPad()
             }
             if (clipboardPanelOpen) {
                 clipboardPanelView.render(clipboardStore.getAll(), isWideScreen(), currentPalette)
@@ -840,6 +860,7 @@ class RuBridgeImeService : InputMethodService(), KeyboardListener, SymbolPanelLi
                 clearComposingOnly()
                 clearNextPredictions()
                 closeSymbolPanel()
+                closeNumberPad()
                 closeClipboardPanel()
                 requestHideSelf(0)
             }
@@ -1077,10 +1098,10 @@ class RuBridgeImeService : InputMethodService(), KeyboardListener, SymbolPanelLi
             KeyAction.TOGGLE_SYMBOLS -> {
                 commitPendingComposingRaw()
                 clearNextPredictions()
-                if (symbolPanelOpen) {
-                    closeSymbolPanel()
+                if (numberPadOpen) {
+                    closeNumberPad()
                 } else {
-                    openSymbolPanel(SymbolCategory.COMMON)
+                    openNumberPad()
                 }
             }
             KeyAction.TOGGLE_SYMBOLS_PAGE -> {
@@ -1121,6 +1142,10 @@ class RuBridgeImeService : InputMethodService(), KeyboardListener, SymbolPanelLi
         handleBackspace()
     }
 
+    override fun onSymbolOpenNumberPad() {
+        openNumberPad()
+    }
+
     override fun onSymbolClose() {
         closeSymbolPanel()
     }
@@ -1128,17 +1153,70 @@ class RuBridgeImeService : InputMethodService(), KeyboardListener, SymbolPanelLi
     private fun openSymbolPanel(category: SymbolCategory) {
         toggleCandidateGrid(false)
         closeClipboardPanel()
+        closeNumberPad(restoreKeyboard = false)
         symbolPanelOpen = true
         symbolPanelView.configure(isWideScreen(), category, currentPalette)
         keyboardView.visibility = View.GONE
         symbolPanelView.visibility = View.VISIBLE
     }
 
-    private fun closeSymbolPanel() {
+    private fun closeSymbolPanel(restoreKeyboard: Boolean = true) {
         if (!::symbolPanelView.isInitialized) return
         symbolPanelOpen = false
         symbolPanelView.visibility = View.GONE
-        if (!candidateGridExpanded && !clipboardPanelOpen) {
+        if (restoreKeyboard && !candidateGridExpanded && !clipboardPanelOpen && !numberPadOpen) {
+            keyboardView.visibility = View.VISIBLE
+        }
+    }
+
+    // ==================== NumberPadListener ====================
+
+    override fun onNumberPadText(text: String) {
+        emitCommittedText(text)
+    }
+
+    override fun onNumberPadBackspace() {
+        handleBackspace()
+    }
+
+    override fun onNumberPadEnter() {
+        handleEnter()
+    }
+
+    override fun onNumberPadOpenSymbols() {
+        openSymbolPanel(SymbolCategory.COMMON)
+    }
+
+    override fun onNumberPadClose() {
+        closeNumberPad()
+    }
+
+    private fun openNumberPad() {
+        toggleCandidateGrid(false)
+        closeClipboardPanel(restoreKeyboard = false)
+        closeSymbolPanel(restoreKeyboard = false)
+        numberPadOpen = true
+        renderNumberPad()
+        keyboardView.visibility = View.GONE
+        numberPadView.visibility = View.VISIBLE
+    }
+
+    private fun renderNumberPad() {
+        if (!::numberPadView.isInitialized) return
+        val enterLbl = if (translateBoxOpen) "上屏" else currentEnterLabel
+        numberPadView.render(
+            isWideScreen = isWideScreen(),
+            heightLevel = prefs.keyboardHeightLevel,
+            enterLabel = enterLbl,
+            theme = currentPalette
+        )
+    }
+
+    private fun closeNumberPad(restoreKeyboard: Boolean = true) {
+        if (!::numberPadView.isInitialized) return
+        numberPadOpen = false
+        numberPadView.visibility = View.GONE
+        if (restoreKeyboard && !candidateGridExpanded && !clipboardPanelOpen && !symbolPanelOpen) {
             keyboardView.visibility = View.VISIBLE
         }
     }
@@ -1148,7 +1226,8 @@ class RuBridgeImeService : InputMethodService(), KeyboardListener, SymbolPanelLi
     private fun openClipboardPanel() {
         clearComposingOnly()
         clearNextPredictions()
-        closeSymbolPanel()
+        closeSymbolPanel(restoreKeyboard = false)
+        closeNumberPad(restoreKeyboard = false)
         captureCurrentSystemClipboard()
         clipboardPanelOpen = true
         clipboardPanelView.render(clipboardStore.getAll(), isWideScreen(), currentPalette)
@@ -1157,11 +1236,11 @@ class RuBridgeImeService : InputMethodService(), KeyboardListener, SymbolPanelLi
         updateToolbarState()
     }
 
-    private fun closeClipboardPanel() {
+    private fun closeClipboardPanel(restoreKeyboard: Boolean = true) {
         if (!::clipboardPanelView.isInitialized) return
         clipboardPanelOpen = false
         clipboardPanelView.visibility = View.GONE
-        if (!candidateGridExpanded && !symbolPanelOpen) {
+        if (restoreKeyboard && !candidateGridExpanded && !symbolPanelOpen && !numberPadOpen) {
             keyboardView.visibility = View.VISIBLE
         }
         updateToolbarState()
@@ -1648,14 +1727,16 @@ class RuBridgeImeService : InputMethodService(), KeyboardListener, SymbolPanelLi
         if (!::candidateGridScroll.isInitialized) return
         if (candidateGridExpanded) {
             symbolPanelOpen = false
+            numberPadOpen = false
             symbolPanelView.visibility = View.GONE
+            numberPadView.visibility = View.GONE
             keyboardView.visibility = View.GONE
             candidateGridScroll.visibility = View.VISIBLE
             btnExpandCandidates.text = "∧"
             renderCandidateGrid()
         } else {
             candidateGridScroll.visibility = View.GONE
-            if (!symbolPanelOpen) {
+            if (!symbolPanelOpen && !numberPadOpen && !clipboardPanelOpen) {
                 keyboardView.visibility = View.VISIBLE
             }
             btnExpandCandidates.text = "∨"

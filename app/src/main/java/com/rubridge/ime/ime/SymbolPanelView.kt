@@ -72,6 +72,7 @@ enum class SymbolCategory(val label: String, val items: List<String>) {
 interface SymbolPanelListener {
     fun onSymbolSelected(symbol: String)
     fun onSymbolBackspace()
+    fun onSymbolOpenNumberPad()
     fun onSymbolClose()
 }
 
@@ -93,6 +94,7 @@ class SymbolPanelView(context: Context) : LinearLayout(context) {
     private val scrollView: ScrollView
     private val tabButtons = LinkedHashMap<SymbolCategory, TextView>()
     private lateinit var abcBtn: TextView
+    private lateinit var numPadBtn: TextView
     private lateinit var delBtn: TextView
 
     init {
@@ -139,13 +141,13 @@ class SymbolPanelView(context: Context) : LinearLayout(context) {
 
         abcBtn = TextView(context).apply {
             text = "ABC"
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
             typeface = Typeface.DEFAULT_BOLD
             setTextColor(palette.textPrimary)
             gravity = Gravity.CENTER
             background = makeRoundRect(palette.funcNormal, 8)
-            layoutParams = LayoutParams(0, LayoutParams.MATCH_PARENT, 1.3f).apply {
-                rightMargin = dp(4)
+            layoutParams = LayoutParams(0, LayoutParams.MATCH_PARENT, 1.15f).apply {
+                rightMargin = dp(3)
             }
             setOnClickListener {
                 tick(this)
@@ -153,6 +155,23 @@ class SymbolPanelView(context: Context) : LinearLayout(context) {
             }
         }
         bar.addView(abcBtn)
+
+        numPadBtn = TextView(context).apply {
+            text = "123"
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(palette.textPrimary)
+            gravity = Gravity.CENTER
+            background = makeRoundRect(palette.funcNormal, 8)
+            layoutParams = LayoutParams(0, LayoutParams.MATCH_PARENT, 1.05f).apply {
+                rightMargin = dp(3)
+            }
+            setOnClickListener {
+                tick(this)
+                listener?.onSymbolOpenNumberPad()
+            }
+        }
+        bar.addView(numPadBtn)
 
         SymbolCategory.entries.forEach { cat ->
             val tab = TextView(context).apply {
@@ -230,6 +249,10 @@ class SymbolPanelView(context: Context) : LinearLayout(context) {
         if (::abcBtn.isInitialized) {
             abcBtn.setTextColor(palette.textPrimary)
             abcBtn.background = makeRoundRect(palette.funcNormal, 8)
+        }
+        if (::numPadBtn.isInitialized) {
+            numPadBtn.setTextColor(palette.textPrimary)
+            numPadBtn.background = makeRoundRect(palette.funcNormal, 8)
         }
         if (::delBtn.isInitialized) {
             delBtn.setTextColor(palette.textPrimary)
